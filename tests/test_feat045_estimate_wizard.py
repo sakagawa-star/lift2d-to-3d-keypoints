@@ -68,8 +68,19 @@ def _jobs(tmp_path, monkeypatch):
     return tmp_path / "EIL" / "job1"
 
 
-def _answers(src, name, c2, c3, ply, last="n"):
-    return [str(src), name, "cam", str(c2), str(c3), "y", str(ply), last]
+def _answers1(src, name):
+    return [str(src), name, "cam"]
+
+
+def _answers2(name, c2, c3, ply, last="n"):
+    return [name, str(c2), str(c3), "y", str(ply), last]
+
+
+def _run_both(src, name, c2, c3, ply, last="n", answers2=None):
+    """前半 → 後半を続けて行い、後半の戻り値を返す（feat-046）。"""
+    assert ew.main1([], input_fn=_inputs(_answers1(src, name))) == 0
+    a2 = answers2 if answers2 is not None else _answers2(name, c2, c3, ply, last)
+    return ew.main2([], input_fn=_inputs(a2))
 
 
 def test_1_draw_crop_area_small():
@@ -232,7 +243,7 @@ def test_14_main_no_run(tmp_path, monkeypatch):
     _patch_exif(monkeypatch)
     src, c2, c3, ply = _make_files(tmp_path)
     job = _jobs(tmp_path, monkeypatch)
-    assert ew.main([], input_fn=_inputs(_answers(src, "job1", c2, c3, ply))) == 0
+    assert _run_both(src, "job1", c2, c3, ply) == 0
     for name in ["original.png", "crop_area.png", "points_check.png", "points_2d_original.csv",
                  "points_3d.csv", "point_cloud.ply", "job.yaml"]:
         assert (job / name).is_file(), name
@@ -251,7 +262,7 @@ def test_15_main_run(tmp_path, monkeypatch, rc):
     job = _jobs(tmp_path, monkeypatch)
     calls = []
     monkeypatch.setattr(ew, "run_tools", lambda y: calls.append(y) or rc)
-    assert ew.main([], input_fn=_inputs(_answers(src, "job1", c2, c3, ply, last="y"))) == rc
+    assert _run_both(src, "job1", c2, c3, ply, last="y") == rc
     assert calls == [job / "job.yaml"]
 
 
@@ -260,9 +271,9 @@ def test_16_reask_original_job_camera(tmp_path, monkeypatch):
     src, c2, c3, ply = _make_files(tmp_path)
     job = _jobs(tmp_path, monkeypatch)
     (tmp_path / "EIL" / "old").mkdir(parents=True)
-    ans = [str(tmp_path / "none.png"), str(src), "old", "job1", "a/b", "cam",
-           str(c2), str(c3), "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans1 = [str(tmp_path / "none.png"), str(src), "old", "job1", "a/b", "cam"]
+    assert ew.main1([], input_fn=_inputs(ans1)) == 0
+    assert ew.main2([], input_fn=_inputs(_answers2("job1", c2, c3, ply))) == 0
     assert (job / "job.yaml").is_file()
 
 
@@ -272,8 +283,8 @@ def test_17_reask_names(tmp_path, monkeypatch, capsys):
     bad2 = tmp_path / "bad2.csv"
     bad2.write_text(c2.read_text(encoding="utf-8") + "Q,cam,30,30\n", encoding="utf-8")
     _jobs(tmp_path, monkeypatch)
-    ans = [str(src), "job1", "cam", str(bad2), str(c3), str(c2), "", "n", "", "", "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans = ["job1", str(bad2), str(c3), str(c2), "", "n", "", "", "y", str(ply), "n"]
+    assert _run_both(src, "job1", c2, c3, ply, answers2=ans) == 0
     assert "3D 基準点 CSV に無い名前" in capsys.readouterr().err
 
 
@@ -283,8 +294,8 @@ def test_17b_duplicate(tmp_path, monkeypatch, capsys):
     dup = tmp_path / "dup.csv"
     dup.write_text(c2.read_text(encoding="utf-8") + "A,cam,30,30\n", encoding="utf-8")
     _jobs(tmp_path, monkeypatch)
-    ans = [str(src), "job1", "cam", str(dup), str(c3), str(c2), "", "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans = ["job1", str(dup), str(c3), str(c2), "", "y", str(ply), "n"]
+    assert _run_both(src, "job1", c2, c3, ply, answers2=ans) == 0
     assert "エラー" in capsys.readouterr().err
 
 
@@ -294,8 +305,8 @@ def test_18_no_camera_rows(tmp_path, monkeypatch, capsys):
     nocam = tmp_path / "nocam.csv"
     nocam.write_text("ObjectName,camera_name,X,Y\nA,other,10,10\n", encoding="utf-8")
     _jobs(tmp_path, monkeypatch)
-    ans = [str(src), "job1", "cam", str(nocam), str(c3), str(c2), "", "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans = ["job1", str(nocam), str(c3), str(c2), "", "y", str(ply), "n"]
+    assert _run_both(src, "job1", c2, c3, ply, answers2=ans) == 0
     assert "camera_name=cam の行がありません" in capsys.readouterr().err
 
 
@@ -303,7 +314,11 @@ def test_19_interrupt(tmp_path, monkeypatch, capsys):
     _patch_exif(monkeypatch)
     src, c2, c3, ply = _make_files(tmp_path)
     job = _jobs(tmp_path, monkeypatch)
-    assert ew.main([], input_fn=_inputs([str(src), "job1", "cam"])) == 1
+
+    def boom(path, img):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(ew, "_write_image", boom)   # 作業フォルダ作成後・範囲画像の書き込み時に中断
+    assert ew.main1([], input_fn=_inputs(_answers1(src, "job1"))) == 1
     assert job.is_dir()
     assert "中断しました" in capsys.readouterr().out
 
@@ -315,9 +330,9 @@ def test_27_job_name_reask(tmp_path, monkeypatch, capsys, request):
     (tmp_path / "EIL" / "old").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     before = {p.name for p in tmp_path.iterdir()}
-    ans = [str(src), "a/b", "../x", "a b", "old", "20261126-01", "cam", str(c2), str(c3), "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
-    assert (tmp_path / "EIL" / "20261126-01" / "job.yaml").is_file()
+    ans = [str(src), "a/b", "../x", "a b", "old", "20261126-01", "cam"]
+    assert ew.main1([], input_fn=_inputs(ans)) == 0
+    assert (tmp_path / "EIL" / "20261126-01" / "wizard_step1.yaml").is_file()
     assert sorted(p.name for p in (tmp_path / "EIL").iterdir()) == ["20261126-01", "old"]
     assert {p.name for p in tmp_path.iterdir()} == before
     err = capsys.readouterr().err
@@ -330,12 +345,18 @@ def test_28_explanations(tmp_path, monkeypatch, capsys):
     src, c2, c3, ply = _make_files(tmp_path)
     _jobs(tmp_path, monkeypatch)
     prompts = []
-    inner = _inputs(_answers(src, "job1", c2, c3, ply))
+    inner1 = _inputs(_answers1(src, "job1"))
+    inner2 = _inputs(_answers2("job1", c2, c3, ply))
 
-    def fn(prompt):
+    def fn1(prompt):
         prompts.append((prompt, capsys.readouterr().out))
-        return inner(prompt)
-    assert ew.main([], input_fn=fn) == 0
+        return inner1(prompt)
+
+    def fn2(prompt):
+        prompts.append((prompt, capsys.readouterr().out))
+        return inner2(prompt)
+    assert ew.main1([], input_fn=fn1) == 0
+    assert ew.main2([], input_fn=fn2) == 0
     outs = {p: o for p, o in prompts}
     job_q = next(p for p in outs if p.startswith("作業フォルダの名前"))
     cam_q = next(p for p in outs if p.startswith("カメラ名"))
@@ -355,7 +376,7 @@ def test_29b_stops_before_create(tmp_path, monkeypatch, capsys):
     _patch_exif(monkeypatch)
     src, c2, c3, ply = _make_files(tmp_path)
     monkeypatch.setattr(ew, "JOBS_DIR", tmp_path / "a\nb" / "EIL")
-    assert ew.main([], input_fn=_inputs(_answers(src, "job1", c2, c3, ply))) == 1
+    assert ew.main1([], input_fn=_inputs(_answers1(src, "job1"))) == 1
     assert "改行または前後の空白" in capsys.readouterr().err
     assert not (tmp_path / "a\nb" / "EIL" / "job1").exists()
 
@@ -366,8 +387,8 @@ def test_31_csv_encoding(tmp_path, monkeypatch, capsys):
     _jobs(tmp_path, monkeypatch)
     cp = tmp_path / "cp932.csv"
     cp.write_bytes("ObjectName,camera_name,X,Y\n基準_001,cam,10,10\n".encode("cp932"))
-    ans = [str(src), "job1", "cam", str(cp), str(c3), str(c2), "", "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans = ["job1", str(cp), str(c3), str(c2), "", "y", str(ply), "n"]
+    assert _run_both(src, "job1", c2, c3, ply, answers2=ans) == 0
     assert "UTF-8 として読めません" in capsys.readouterr().err
 
 
@@ -392,16 +413,20 @@ def test_33_interrupt_before_yaml(tmp_path, monkeypatch, capsys):
     _patch_exif(monkeypatch)
     src, c2, c3, ply = _make_files(tmp_path)
     _jobs(tmp_path, monkeypatch)
-    assert ew.main([], input_fn=_inputs([str(src), "job1", "cam"])) == 1
-    assert "新しい作業フォルダ名で最初からやり直してください" in capsys.readouterr().out
+
+    def boom(path, img):
+        raise EOFError
+    monkeypatch.setattr(ew, "_write_image", boom)
+    assert ew.main1([], input_fn=_inputs(_answers1(src, "job1"))) == 1
+    assert "新しい作業フォルダ名で前半をやり直してください" in capsys.readouterr().out
 
 
 def test_34_interrupt_at_run_confirm(tmp_path, monkeypatch, capsys):
     _patch_exif(monkeypatch)
     src, c2, c3, ply = _make_files(tmp_path)
     job = _jobs(tmp_path, monkeypatch)
-    ans = _answers(src, "job1", c2, c3, ply)[:-1]
-    assert ew.main([], input_fn=_inputs(ans)) == 1
+    ans = _answers2("job1", c2, c3, ply)[:-1]
+    assert _run_both(src, "job1", c2, c3, ply, answers2=ans) == 1
     out = capsys.readouterr().out
     assert "次のコマンドで続けられます" in out
     assert "最初からやり直してください" not in out
@@ -409,9 +434,10 @@ def test_34_interrupt_at_run_confirm(tmp_path, monkeypatch, capsys):
         assert c in out
 
 
-def test_20_args():
+@pytest.mark.parametrize("fn", ["main1", "main2"])
+def test_20_args(fn):
     with pytest.raises(SystemExit) as e:
-        ew.main(["--foo"])
+        getattr(ew, fn)(["--foo"])
     assert e.value.code == 2
 
 
@@ -472,8 +498,8 @@ def test_24_not_enough_points(tmp_path, monkeypatch, capsys):
     (tmp_path / "sub").mkdir()
     _, c2b, _, _ = _make_files(tmp_path / "sub", f_y=0)
     _jobs(tmp_path, monkeypatch)
-    ans = [str(src), "job1", "cam", str(c2b), str(c3), str(c2), "", "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans = ["job1", str(c2b), str(c3), str(c2), "", "y", str(ply), "n"]
+    assert _run_both(src, "job1", c2, c3, ply, answers2=ans) == 0
     cap = capsys.readouterr()
     assert "範囲外のため前処理で除かれる点: F" in cap.out
     assert "範囲内の点が 5 点です" in cap.err
@@ -485,6 +511,7 @@ def test_25_reask_original(tmp_path, monkeypatch, capsys):
     seq = iter([None, 23])
     monkeypatch.setattr(ew, "read_focal_35mm", lambda path: next(seq))
     _jobs(tmp_path, monkeypatch)
-    ans = [str(src), str(src), "job1", "cam", str(c2), str(c3), "y", str(ply), "n"]
-    assert ew.main([], input_fn=_inputs(ans)) == 0
+    ans = [str(src), str(src), "job1", "cam"]
+    assert ew.main1([], input_fn=_inputs(ans)) == 0
+    assert (tmp_path / "EIL" / "job1" / "wizard_step1.yaml").is_file()
     assert "Exif の無い画像はウィザードでは扱えません" in capsys.readouterr().err

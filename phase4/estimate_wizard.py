@@ -1,18 +1,18 @@
-"""feat-045: スマートフォン静止画のカメラパラメータ推定ウィザード
+"""feat-045/046: 推定ウィザードの前半・後半が共通に使う関数の置き場（単独では起動しない）
 
-原本 1 枚について、2D 点を打てる範囲の画像の書き出し、2D・3D 基準点の確認、入力のコピー、
-共用設定YAMLの作成を対話で行い、既存の 3 ツール（書き出し extract_photo_info.py →
-前処理 prepare_phone_photo.py → 推定 estimate_intrinsics_loop.py）を順に実行する。
-
-実行方法（プロジェクトルートで。推定に GPU を使うため環境変数を付ける）:
-    TORCH_CUDA_ARCH_LIST="9.0+PTX" uv run --project phase4 python phase4/estimate_wizard.py
+起動は次の 2 本（feat-046）:
+    estimate_wizard_step1.py: 前半（原本の検査 → 作業フォルダとカメラ名 → 範囲画像）
+    estimate_wizard_step2.py: 後半（基準点の確認 → PLY → コピーと共用設定YAML →
+                              書き出し・前処理・推定の実行）
 
 終了コード: 0=成功（または実行前に n を選んだ）、1=ツールの失敗・ファイル操作の失敗・中断、
 2=引数エラー（--help 以外の引数は受け付けない）
 
-設計根拠: docs/issues/feat-045-estimate-wizard/design.md
+設計根拠: docs/issues/feat-045-estimate-wizard/design.md、
+          docs/issues/feat-046-estimate-wizard-split/design.md
 """
 import argparse
+import fcntl
 import os
 import re
 import shlex
@@ -35,6 +35,7 @@ from prepare_phone_photo import (
     validate_exif,
 )
 from refine_extrinsics import InputError, load_points_2d_csv, load_points_3d_csv
+from render_fps_video import load_yaml_flat
 
 PHASE4_DIR = Path(__file__).resolve().parent
 JOBS_DIR = PHASE4_DIR / "data" / "EIL"   # 作業フォルダの親（feat-045 イテレーション1）
@@ -43,6 +44,8 @@ TOOLS = ["extract_photo_info.py", "prepare_phone_photo.py", "estimate_intrinsics
 DARKEN = 0.5              # 範囲外の明るさの倍率
 LINE_COLOR = (0, 0, 255)  # BGR 赤
 CAMERA_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+STEP2_COMMAND = 'TORCH_CUDA_ARCH_LIST="9.0+PTX" ' + shlex.join(
+    ["uv", "run", "--project", str(PHASE4_DIR), "python", str(PHASE4_DIR / "estimate_wizard_step2.py")])
 
 
 # ---------------------------------------------------------------- ジョブフォルダの構成
@@ -62,6 +65,8 @@ def job_paths(job: Path, original_suffix: str) -> dict[str, Path]:
         "init_toml": job / "init.toml",
         "points_2d": job / "points_2d.csv",
         "out_dir": job / "out",
+        "step1_record": job / "wizard_step1.yaml",   # 前半の記録（feat-046）
+        "step2_lock": job / ".wizard_step2.lock",    # 後半の排他用（feat-046）
     }
 
 
@@ -80,6 +85,35 @@ def format_job_yaml(camera: str, p: dict[str, Path]) -> str:
         f"ply: {p['ply']}\n"
         f"out_dir: {p['out_dir']}\n"
     )
+
+
+def format_step1_record(camera: str, original: Path) -> str:
+    """前半の記録（後半がカメラ名と原本のコピーの場所を読む）。"""
+    return (
+        "# 推定ウィザード前半の記録（estimate_wizard_step1.py が作成。estimate_wizard_step2.py が読む。feat-046）\n"
+        f"camera: {camera}\n"
+        f"original: {original}\n"
+    )
+
+
+def load_step1_record(path: Path) -> tuple[str, Path]:
+    """前半の記録を読み (カメラ名, 原本のコピー) を返す。問題があれば ValueError(理由)。"""
+    try:
+        d = load_yaml_flat(str(path))
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"前半の記録を読めません: {path}（{e}）")
+    if set(d) != {"camera", "original"}:
+        raise ValueError(f"前半の記録のキーが camera・original の 2 つではありません: {path}")
+    camera, original = str(d["camera"]), str(d["original"])
+    msg = camera_name_error(camera)
+    if msg is not None:
+        raise ValueError(msg)
+    expected = path.parent.resolve() / ("original" + Path(original).suffix)
+    if Path(original) != expected:
+        raise ValueError(f"前半の記録の原本のコピーが作業フォルダの所定の場所を指していません: {original}")
+    if not Path(original).is_file():
+        raise ValueError(f"原本のコピーがありません: {original}")
+    return camera, Path(original)
 
 
 # ---------------------------------------------------------------- 入力の補助関数
@@ -334,7 +368,7 @@ def _names(names: list[str]) -> str:
     return ", ".join(names) if names else "なし"
 
 
-def _wizard(input_fn, state: dict) -> int:
+def _step1(input_fn, state: dict) -> int:
     # 1. 原本
     while True:
         original_src = Path(ask(input_fn, "原本の画像のパス")).expanduser().resolve()
@@ -344,7 +378,7 @@ def _wizard(input_fn, state: dict) -> int:
                 print(f"エラー: {e}", file=sys.stderr)
             continue
         break
-    img, w, y0 = info["img"], info["w"], info["y0"]
+    img, w = info["img"], info["w"]
     rng = info["rng"]
     x_min, x_max, y_min, y_max = rng
     print(f"原本サイズ {w}x{info['h']}、打てる範囲 x={x_min}〜{x_max}、y={y_min}〜{y_max}")
@@ -394,7 +428,100 @@ def _wizard(input_fn, state: dict) -> int:
     print("  ObjectName,camera_name,X,Y")
     print(f"  基準_001,{camera},188,1485")
     print(f"camera_name 列には {camera} と書きます。X, Y は原本の画素座標です。")
-    print("2D 点 CSV ができたら、そのパスを入力してください。")
+
+    # 5. 前半の記録（最後に書く。あれば前半が最後まで済んでいる）
+    p["step1_record"].write_text(format_step1_record(camera, p["original"]), encoding="utf-8")
+    state["step1_done"] = True
+    print("前半が終わりました。")
+    print("範囲画像を見ながら原本に 2D 点を打ち、2D 点 CSV（上の書式）を作ってください。"
+          "3D 基準点 CSV と 3DGS の PLY も用意してください。")
+    print(f"用意ができたら、次のコマンドで後半を実行してください（作業フォルダの名前 {name} を答えます）:")
+    print(STEP2_COMMAND)
+    return 0
+
+
+def main1(argv: "list[str] | None" = None, input_fn=input) -> int:
+    parser = argparse.ArgumentParser(
+        description="スマートフォン静止画のカメラパラメータ推定ウィザードの前半"
+                    "（原本の検査 → 作業フォルダとカメラ名 → 範囲画像。feat-046）。"
+                    "引数は受け付けない（対話で答える）",
+        allow_abbrev=False)
+    parser.parse_args(argv)
+    state: dict = {}
+    try:
+        return _step1(input_fn, state)
+    except (KeyboardInterrupt, EOFError):
+        print("\n中断しました。")
+        if "job" in state and not state.get("step1_done"):
+            print(f"作業フォルダ: {state['job']}（そのまま残しています）")
+            print("この作業フォルダは後半で使えません。新しい作業フォルダ名で前半をやり直してください。")
+        return 1
+    except OSError as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        if "job" in state:
+            print(f"作業フォルダ: {state['job']}", file=sys.stderr)
+        return 1
+
+
+def _step2(input_fn, state: dict) -> int:
+    # 1. 作業フォルダ名（前半で作ったもの）
+    print("推定ウィザードの後半です。前半（estimate_wizard_step1.py）で作った作業フォルダの名前を"
+          f"答えてください（作業フォルダは {JOBS_DIR} の下にあります）。")
+    while True:
+        name = ask(input_fn, "作業フォルダの名前")
+        if not JOB_NAME_RE.fullmatch(name):
+            print(f"エラー: 作業フォルダの名前は英数字・_・- だけで書いてください: {name}", file=sys.stderr)
+            continue
+        if not (JOBS_DIR / name).is_dir():
+            print(f"エラー: その名前の作業フォルダがありません: {JOBS_DIR / name}", file=sys.stderr)
+            continue
+        try:
+            camera, original = load_step1_record(JOBS_DIR / name / "wizard_step1.yaml")
+        except ValueError as e:
+            print(f"エラー: 前半が最後まで済んでいない作業フォルダです（{e}）。前半からやり直してください",
+                  file=sys.stderr)
+            continue
+        break
+    job = (JOBS_DIR / name).resolve()
+    state["job"] = job
+    msg = job_place_error(job)
+    if msg is not None:
+        print(f"エラー: {msg}", file=sys.stderr)
+        return 1
+    p = job_paths(job, original.suffix)
+
+    # 2. 排他（同じ作業フォルダで後半を 2 つ同時に動かさない）
+    lock = open(p["step2_lock"], "a")
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        print(f"エラー: この作業フォルダの後半は別のプロセスで実行中です: {job}", file=sys.stderr)
+        return 1
+    except OSError:
+        lock.close()
+        raise
+    state["lock"] = lock
+
+    # 3. 後半の入力が済んでいる作業フォルダ
+    if os.path.lexists(p["job_yaml"]):
+        print(f"この作業フォルダは後半の入力が済んでいます（共用設定YAML: {p['job_yaml']}）。")
+        print("3 ツールはウィザードの外で実行してください。手で実行する場合のコマンド:")
+        for c in manual_commands(p["job_yaml"]):
+            print(c)
+        print("既に実行した工程の出力がある場合は、各ツールのエラーメッセージと README"
+              "（estimate_intrinsics_loop.py ほかの節）の続け方に従ってください。")
+        return 1
+
+    # 4. 原本のコピーから打てる範囲を求め直す
+    img = cv2.imread(str(original), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+    if img is None:
+        raise OSError(f"原本のコピーを読めません: {original}")
+    h, w = img.shape[:2]
+    y0, crop_h = compute_crop(w, h)
+    rng = valid_range(w, h, y0)
+    x_min, x_max, y_min, y_max = rng
+    print(f"カメラ名: {camera}、打てる範囲 x={x_min}〜{x_max}、y={y_min}〜{y_max}")
 
     # 5. 2D・3D 基準点の確認
     prev_2d = prev_3d = None
@@ -451,11 +578,13 @@ def _wizard(input_fn, state: dict) -> int:
             break
         print(f"エラー: ファイルがありません: {src_ply}", file=sys.stderr)
 
-    # 7. コピーと共用設定YAML
+    # 7. コピーと共用設定YAML（一時ファイルに書いてから公開する）
     shutil.copyfile(src_2d, p["points_2d_original"])
     shutil.copyfile(src_3d, p["points_3d"])
     shutil.copyfile(src_ply, p["ply"])
-    p["job_yaml"].write_text(format_job_yaml(camera, p), encoding="utf-8")
+    tmp = p["job_yaml"].with_name(".job.yaml.tmp")
+    tmp.write_text(format_job_yaml(camera, p), encoding="utf-8")
+    os.replace(tmp, p["job_yaml"])
     state["job_yaml"] = p["job_yaml"]
     state["yaml_done"] = True
     print(f"共用設定YAML: {p['job_yaml']}")
@@ -471,32 +600,35 @@ def _wizard(input_fn, state: dict) -> int:
     return run_tools(p["job_yaml"])
 
 
-def main(argv: "list[str] | None" = None, input_fn=input) -> int:
+def main2(argv: "list[str] | None" = None, input_fn=input) -> int:
     parser = argparse.ArgumentParser(
-        description="スマートフォン静止画のカメラパラメータ推定ウィザード（feat-045）。"
+        description="スマートフォン静止画のカメラパラメータ推定ウィザードの後半"
+                    "（基準点の確認 → PLY → コピーと共用設定YAML → 書き出し・前処理・推定。feat-046）。"
                     "引数は受け付けない（対話で答える）",
         allow_abbrev=False)
     parser.parse_args(argv)
     state: dict = {}
     try:
-        return _wizard(input_fn, state)
+        return _step2(input_fn, state)
     except (KeyboardInterrupt, EOFError):
         print("\n中断しました。")
         if "job" in state:
             print(f"作業フォルダ: {state['job']}（そのまま残しています）")
-            if not state.get("yaml_done"):
-                print("新しい作業フォルダ名で最初からやり直してください。")
-            elif not state.get("running"):
-                print("次のコマンドで続けられます:")
-                for c in manual_commands(state["job_yaml"]):
-                    print(c)
+            job_yaml = state["job"] / "job.yaml"
+            if os.path.lexists(job_yaml):
+                if not state.get("running"):
+                    print("次のコマンドで続けられます:")
+                    for c in manual_commands(job_yaml):
+                        print(c)
+            else:
+                print(f"同じ作業フォルダ名（{state['job'].name}）で後半をもう一度実行すれば、"
+                      "基準点の確認から続けられます。")
         return 1
     except OSError as e:
         print(f"エラー: {e}", file=sys.stderr)
         if "job" in state:
             print(f"作業フォルダ: {state['job']}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    finally:
+        if "lock" in state:
+            state["lock"].close()

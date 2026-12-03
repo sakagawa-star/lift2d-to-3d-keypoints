@@ -4,6 +4,8 @@
 
 Closed（2026-11-26 完了）。初版は Codex レビュー codex-01〜06 で収束し実装。手動テストで作業フォルダの受け付け方に指摘があり、investigation.md イテレーション1で修正計画を作成し codex-07〜12 で収束、再実装。自動テスト 814 passed / 1 skipped、実データ確認は verification.md、手動テスト合格（2026-11-26）
 
+> 注記（feat-046、2026-11-26）: ウィザードは前半 `estimate_wizard_step1.py`・後半 `estimate_wizard_step2.py` の 2 本に分けられた。`estimate_wizard.py` は単独では起動しない。現在の使い方は README と `docs/issues/feat-046-estimate-wizard-split/` を参照
+
 ## 概要
 
 `phase4/estimate_intrinsics_loop.py`（feat-041）でスマートフォン静止画のカメラパラメータを推定するまでの手間（設定YAMLを書く、ファイル名・ディレクトリ名を決める、入力を置き場所にコピーする）を減らす、対話式の CLI ウィザード `phase4/estimate_wizard.py` を作る。既存の 3 ツール（`extract_photo_info.py`・`prepare_phone_photo.py`・`estimate_intrinsics_loop.py`）は変更せず、ウィザードはそれらを順に実行する。
