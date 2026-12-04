@@ -543,8 +543,8 @@ def _loop_setup(monkeypatch, tmp_path, constant_params=False, camera="camA"):
     monkeypatch.setattr(eil, "validate_camera", lambda *a, **k: {
         "ok": True, "p3": np.zeros((6, 3)), "p2": np.zeros((6, 2)),
         "names": list("abcdef"), "image_path": img_path})
-    monkeypatch.setattr(eil, "pnp_manual",
-                        lambda *a, **k: (np.zeros(3), np.zeros(3), np.arange(6)))
+    monkeypatch.setattr(eil, "pnp_all_points",
+                        lambda *a, **k: (np.zeros(3), np.zeros(3)))
     monkeypatch.setattr(eil, "median_reproj_px", lambda *a, **k: 0.0)
     monkeypatch.setattr(eil, "run_loop_iteration", mock_run_loop_iteration)
     dummy = types.ModuleType("render")

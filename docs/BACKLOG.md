@@ -62,6 +62,7 @@
 | feat-043 | 機能追加 | スマートフォン静止画の前処理（prepare_phone_photo.py）と推定（estimate_intrinsics_loop.py）で 1 つの設定 YAML を共用（CLI・YAML・ツール間で名前を統一） | Closed |
 | bug-008 | 不具合 | スマートフォン静止画の前処理が 4:3 の原本を前提にしており、ほかの縦横比（16:9・フル）で初期焦点距離を誤る（16:9 の原本で手動点 PnP が失敗） | Closed |
 | feat-047 | 機能追加 | 最終精緻化（refine_extrinsics.py）をループ結果の姿勢から始める（--init-pose-from-toml。前提条件の比較相手も同じ姿勢にし、手動点との食い違いは警告だけにする） | Closed |
+| bug-009 | 不具合 | 推定ループ（estimate_intrinsics_loop.py）の最初の手動点 PnP が、K 既知用の許容幅 8 px の RANSAC を使うため、初期焦点距離が数 % ずれただけで失敗する（全点で解くように変更） | Closed |
 
 ## ステータス凡例
 

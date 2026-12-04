@@ -62,7 +62,6 @@ from refine_extrinsics import (
     load_points_3d_csv,
     median_reproj_px,
     parse_args_with_config,
-    pnp_manual,
     render_depth_alpha_distorted,
     validate_camera,
 )
@@ -423,6 +422,29 @@ REQUIRED_OPTIONS = [("init_toml", "--init-toml"), ("camera", "--camera"), ("ply"
 IGNORED_KEYS = frozenset({"image", "photo_info", "points_2d_original", "overwrite"})
 
 
+def pnp_all_points(p3: np.ndarray, p2: np.ndarray, K: np.ndarray, D: np.ndarray):
+    """bug-009: 全手動点で PnP を解く（外れ値除去なし。初期 TOML の K は概算のため、
+    K 既知用の許容幅 8 px の RANSAC〔refine_extrinsics.pnp_manual〕は使わない）。
+    SQPnP で初期値を求め、ITERATIVE（LM）で再投影誤差を最小化する
+    （初期値なしの ITERATIVE は 6 点の DLT が点の誤差で破綻するため使わない）。
+    戻り値: (rvec, tvec)（各 shape (3,) の float64）または None"""
+    try:
+        ok, rvec, tvec = cv2.solvePnP(p3, p2, K, D, flags=cv2.SOLVEPNP_SQPNP)
+        if not ok:
+            return None
+        ok, rvec, tvec = cv2.solvePnP(p3, p2, K, D, rvec=rvec, tvec=tvec,
+                                      useExtrinsicGuess=True, flags=cv2.SOLVEPNP_ITERATIVE)
+    except cv2.error:
+        return None
+    if not ok:
+        return None
+    rvec = np.asarray(rvec, dtype=np.float64).flatten()
+    tvec = np.asarray(tvec, dtype=np.float64).flatten()
+    if not (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec))):
+        return None
+    return rvec, tvec
+
+
 def _out_paths(out_dir: Path, camera: str) -> dict:
     return {
         "loop_toml": out_dir / f"{camera}_loop.toml",
@@ -463,13 +485,13 @@ def _run(args, out: dict, tmp_dir: Path, rep: list[str]) -> int:
     except Exception as e:
         raise InputError(f"PLYを読み込めません: {args.ply}（{e}）") from e
 
-    # FR-002
-    res = pnp_manual(v["p3"], v["p2"], cam0["K"], cam0["D"])
+    # FR-002（bug-009: 全手動点で解く。外れ値除去なし）
+    res = pnp_all_points(v["p3"], v["p2"], cam0["K"], cam0["D"])
     if res is None:
         raise InputError("手動点PnPに失敗しました")
-    rvec0, tvec0, inl0 = res
+    rvec0, tvec0 = res
     med0 = median_reproj_px(v["p3"], v["p2"], rvec0, tvec0, cam0["K"], cam0["D"])
-    rep.append(f"手動点PnP: 手動点数={len(v['names'])} inlier={len(inl0)} "
+    rep.append(f"手動点PnP: 手動点数={len(v['names'])} 全点使用（外れ値除去なし） "
                f"median_reproj_px={med0:.3f}")
     params = Params(f=float(cam0["K"][0, 0]), cx=float(cam0["K"][0, 2]),
                     cy=float(cam0["K"][1, 2]), k1=float(cam0["D"][0]), k2=float(cam0["D"][1]),

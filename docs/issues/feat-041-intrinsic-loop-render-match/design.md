@@ -287,7 +287,9 @@ main:
 
 #### 4.2.2 FR-002 初期外部パラメータ
 
-`refine_extrinsics.pnp_manual(v["p3"], v["p2"], cam0["K"], cam0["D"])` を呼ぶ。None なら終了コード 1。戻り値の rvec, tvec を初期値にする。レポートに手動点数・inlier 数・`median_reproj_px` の値を記録する。
+`pnp_all_points(v["p3"], v["p2"], cam0["K"], cam0["D"])`（本モジュールの関数）を呼ぶ。全手動点で、`cv2.solvePnP(SOLVEPNP_SQPNP)` の解を初期値に `cv2.solvePnP(SOLVEPNP_ITERATIVE, useExtrinsicGuess=True)` で解く（外れ値は除かない）。どちらかが失敗・`cv2.error`・非有限の値なら None を返し、終了コード 1。戻り値の rvec, tvec を初期値にする。レポートに「手動点PnP: 手動点数=N 全点使用（外れ値除去なし） median_reproj_px=…」を記録する。
+
+> bug-009（2026-12-04）で変更。変更前は `refine_extrinsics.pnp_manual`（RANSAC の再投影しきい値 8px → inlier で solvePnP 精密化）を呼び、レポートに inlier 数を記録していた。K 既知用の 8px では、初期 TOML の K が数 % ずれただけで失敗したため。詳細は `docs/issues/bug-009-loop-initial-pnp-tolerance/investigation.md`
 
 #### 4.2.3 FR-003 反復の1回分
 
@@ -415,8 +417,11 @@ res = scipy.optimize.least_squares(residuals, x0, args=(X, u), method="trf",
  "--toml", loop_toml, "--ply", --ply, "--images-dir", --images-dir,
  "--points-3d", --points-3d, "--points-2d", --points-2d,
  "--out-toml", final_toml, "--out-report", refine_report,
- "--cameras", camera, "--tmp-dir", tmp_dir/"refine", "--overwrite"]
+ "--cameras", camera, "--tmp-dir", tmp_dir/"refine", "--overwrite",
+ "--init-pose-from-toml"]
 ```
+
+> feat-047（2026-12-04）で `"--init-pose-from-toml"` を末尾に追加した。`refine_extrinsics.py` は手動点 PnP を行わず、ループ結果 TOML の姿勢から精緻化を始め、前提条件もこの姿勢と比べる。最終解の手動点再投影中央値が 8.0 px を超えると精緻化レポートに「手動点警告:」の行が出て、本ツールはその行をループのレポートと標準出力（`警告: {行}`）に写す（受理・不受理には使わない）。詳細は `docs/issues/feat-047-refine-start-from-loop-pose/`（本節への反映は feat-047 の完了処理で漏れていたため、bug-009 の全文ゲート codex-02 の指摘で追記）
 
 - `--overwrite` を常に付ける（出力済みの確認は §4.2.1 で済ませているため）
 - 終了コードが 0 以外 → 終了コード 1（stderr の末尾 2000 文字を表示）
@@ -596,7 +601,7 @@ i=2 | LoFTR マッチ5321 N=4410 inl=3102 RMSE=0.912px | f=1283.41 cx=957.88 cy=
 | 16 | `run_loop_iteration` のマッチャー切り替え | レンダ・`call_mast3r`・`call_matcher` をモックで置き換え、i = 0、1、2 で呼ぶ。`call_matcher` のモックは信頼度 0.1 と 0.5 のマッチを混ぜて返す | i = 0 では `call_mast3r` だけ、i = 1、2 では `call_matcher` だけが呼ばれる。i ≥ 1 では `gate_breakdown` に渡る点数が信頼度 0.5 のマッチの件数と一致する。`diag["matcher"]` が i = 0 で "MASt3R"、i ≥ 1 で "LoFTR" |
 | 17 | LoFTR の OOM | i = 1 で `call_matcher` のモックが `MatcherOOM` を送出する | `LoopFailure`（理由に「LoFTR OOM」を含む） |
 | 18 | `is_converged` | (i, delta) = (0, 0.0)、(0, 1.99)、(1, 1.99)、(1, 2.0)、(2, 0.0) | False、False、True、False、True |
-| 19 | 未収束時のループ結果 TOML | `estimate_intrinsics_loop` のモジュール属性を monkeypatch で置き換えて `main` を呼ぶ。置き換える属性: `load_cameras_toml`、`select_camera`、`load_points_3d_csv`、`load_points_2d_csv`、`validate_camera`（`{"ok": True, ...}`）、`pnp_manual`、`median_reproj_px`、`run_loop_iteration`。`run_loop_iteration` のモックは呼び出し回数を記録し、反復 i ごとに固有の値を返す: f = 1280 + 20 × (i mod 2) + 0.1 × i、cx = 960 + 0.01 × i、cy = 540 − 0.01 × i、k1 = 0.001 × i、k2 = −0.001 × i、rvec = (0.01 × i, 0.02, 0.03)、tvec = (0.1 × i, 0.2, 0.3)（毎回 Δ_intr ≥ 2.0 になる）。`sys.modules["render"]` に `load_ply` を持つダミーモジュールを入れる | 終了コード 3。`run_loop_iteration` がちょうど 8 回（i = 0〜7）呼ばれる。`{camera}_loop.toml` が存在し、`render_keypoints.load_cameras_toml` で読み戻した K（f, cx, cy）、D（k1, k2）、rvec、tvec が i = 7 の値と 1e-9 以内で一致する（i = 5 など他の反復の値とは一致しない）。`{camera}_final.toml` と評価の 4 ファイルは存在しない。レポートに「未収束（ループ結果 TOML は最後の反復の値）」がある |
+| 19 | 未収束時のループ結果 TOML | `estimate_intrinsics_loop` のモジュール属性を monkeypatch で置き換えて `main` を呼ぶ。置き換える属性: `load_cameras_toml`、`select_camera`、`load_points_3d_csv`、`load_points_2d_csv`、`validate_camera`（`{"ok": True, ...}`）、`pnp_all_points`（bug-009 で `pnp_manual` から変更）、`median_reproj_px`、`run_loop_iteration`。`run_loop_iteration` のモックは呼び出し回数を記録し、反復 i ごとに固有の値を返す: f = 1280 + 20 × (i mod 2) + 0.1 × i、cx = 960 + 0.01 × i、cy = 540 − 0.01 × i、k1 = 0.001 × i、k2 = −0.001 × i、rvec = (0.01 × i, 0.02, 0.03)、tvec = (0.1 × i, 0.2, 0.3)（毎回 Δ_intr ≥ 2.0 になる）。`sys.modules["render"]` に `load_ply` を持つダミーモジュールを入れる | 終了コード 3。`run_loop_iteration` がちょうど 8 回（i = 0〜7）呼ばれる。`{camera}_loop.toml` が存在し、`render_keypoints.load_cameras_toml` で読み戻した K（f, cx, cy）、D（k1, k2）、rvec、tvec が i = 7 の値と 1e-9 以内で一致する（i = 5 など他の反復の値とは一致しない）。`{camera}_final.toml` と評価の 4 ファイルは存在しない。レポートに「未収束（ループ結果 TOML は最後の反復の値）」がある |
 | 20 | `--overwrite` の廃止とリンクの検出 | (a) `main` に `--overwrite` を付けて呼ぶ。(b) `--out-dir` に、リンク先が存在しないシンボリックリンク `{camera}_final.toml` を作って `main` を呼ぶ | (a) 終了コード 2（argparse の引数エラー）。(b) 終了コード 1、`--out-dir` 配下に新しいファイルが作られず、リンク先のパスにもファイルが作られない |
 | 21 | `format_eval_txt` | stats（n_valid=207360、valid_ratio=0.1、median=1.0004、p95=4.0、mean=1.2、max=50.0）と判定 "不合格" で文字列を作る | `median: 1.000 px` と `median_raw: 1.0004`、`valid_ratio_raw: 0.1` の行があり、`_raw` の行の値を `float()` で読むと元の値と完全に一致する。合格ラインの行が `合格ライン: median <= 1.000 px（valid_ratio >= 0.100）。p95 は記録のみ` |
 | 23 | `--out-dir` の新規作成（bug-006） | テスト 19 と同じモックで、`--out-dir` に (a) 既存の空ディレクトリ、(b) リンク先の無いシンボリックリンク、(c) 未作成の親と `..` を含み既存ディレクトリを指すパス（`{tmp_path}/new2/../outx`。`outx` は既存で、中に `{camera}_final.toml.tmp`（内容 "old"）を置く）を指定して `main` を呼ぶ | どれも終了コード 1。`run_loop_iteration` は呼ばれない。(a) は空のまま。(b) のリンクはそのまま。(c) の `{camera}_final.toml.tmp` は内容 "old" のまま |

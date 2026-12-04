@@ -4,6 +4,12 @@
 
 ### 2026-12-04
 
+- **bug-009**: 推定ループの最初の手動点 PnP が、K 既知用の許容幅 8 px で失敗する不具合の修正
+  - 原因: `estimate_intrinsics_loop.py` は開始姿勢を `refine_extrinsics.pnp_manual`（RANSAC の再投影しきい値 8 px）で求めていた。8 px は K 既知の feat-026 の値で、初期 TOML の K は Exif からの概算のため、焦点距離が約 8 % ずれると正しく対応した手動点でも RANSAC が失敗し、終了コード 1 になっていた（morita の 6 点、f = 1171.2 で再現）
+  - 修正: 新しい関数 `pnp_all_points` で、外れ値を除かず全手動点で解く（ユーザー決定）。SQPnP で初期値を求め、ITERATIVE で再投影誤差を最小化する（初期値なしの ITERATIVE は 6 点の DLT が点の誤差で破綻するため。合成データで 1 点 20 px のずれに対し DLT 12.7 m、SQPnP 0.19 m）。ループのレポートは「inlier=N」→「全点使用（外れ値除去なし）」。`refine_extrinsics.py` の単独利用（8 px）は変更しない
+  - 文書: feat-041 requirements.md（FR-002 に注記）・design.md（§4.2.2、§8 テスト 19。あわせて §4.2.6 に feat-047 の `--init-pose-from-toml` の反映漏れを訂正）、README の `estimate_intrinsics_loop.py ほか` の節、CLAUDE.md のディレクトリ構成
+  - テスト: `tests/test_bug009_loop_initial_pnp.py` 新規 9 件、既存テストの差し替え 3 か所、全体 858 passed / 1 skipped（`tests/results/bug-009_test_result.txt`）。実データで morita（そのまま・f = 1171.2）と 10F がいずれも終了コード 0・評価合格（`docs/issues/bug-009-loop-initial-pnp-tolerance/verification.md`）。Codex レビュー codex-01〜03。実装は Sonnet サブエージェント委任。手動テスト合格（2026-12-04、f = 1171.2 で評価合格 median 0.410px）
+
 - **feat-047**: 最終精緻化をループ結果の姿勢から始める
   - 背景: `refine_extrinsics.py` は入力 TOML から K と歪み係数だけを使い、姿勢を捨てて手動点 PnP から精緻化を始め直していた。前提条件（開始点と最終解の差 ≤ 50 cm / 10°）もその姿勢と比べていたため、morita のシーン（3D 基準点 CSV が PLY から約 1.4 m ずれていた）では、ループが収束し 3 チェーンが同じ姿勢に合意しても「前提条件 143.65cm 違反」で終了コード 4 になった。feat-041 の要求 FR-006 が開始点を決めていなかったため feat として扱った（ユーザー判断）
   - `refine_extrinsics.py` に `--init-pose-from-toml`（設定キー `init_pose_from_toml`）を追加。指定時は手動点 PnP を行わず入力 TOML の姿勢から始め、前提条件もこの姿勢と比べる。手動点は精度が低い前提で扱い（ユーザー判断）、二峰の仲裁は自動マッチ点（各クラスタのサンプルの RMSE の中央値。峰間差の下限なし）で行う。最終解の手動点再投影中央値が 8.0 px を超えると「手動点警告:」をレポートに出す（受理・不受理には使わない）。姿勢が要素数 3 でない・nan/inf を含むカメラは当該カメラだけ失敗。指定しなければ従来どおり

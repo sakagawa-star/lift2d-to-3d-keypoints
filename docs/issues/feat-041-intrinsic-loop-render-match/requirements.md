@@ -76,6 +76,8 @@
   1. `refine_extrinsics.py` の `pnp_manual` と同じ処理（solvePnPRansac 再投影しきい値 8px → inlier で solvePnP 精密化）で求める
   2. 手動点が一意 6 個未満、または PnP が失敗した場合は終了コード 1 でエラー終了する
 
+> **注記（bug-009、2026-12-04）**: 受け入れ基準 1 の処理（`pnp_manual`。RANSAC の再投影しきい値 8px）は K 既知を前提にした feat-026 の値で、初期 TOML の K が概算の本ツールでは、焦点距離が数 % ずれただけで正しく対応した手動点でも失敗する不具合があった。現在は外れ値を除かず、全手動点で PnP を解く（SQPnP で初期値を求め、ITERATIVE で再投影誤差を最小化する。`estimate_intrinsics_loop.pnp_all_points`）。レポートには inlier 数の代わりに「全点使用（外れ値除去なし）」を記録する。受け入れ基準 2 は変わらない。詳細は `docs/issues/bug-009-loop-initial-pnp-tolerance/` を参照
+
 ### FR-003 反復の1回分（レンダ・マッチ・ゲート・深度リフト・外れ値除去）
 
 - **概要**: 現在の内部・外部パラメータで 3DGS をレンダし、前処理後画像とのマッチ（i = 0 は MASt3R、i ≥ 1 は LoFTR）から 2D-3D 対応を作り、外れ値を除く
