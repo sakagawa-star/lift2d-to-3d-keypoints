@@ -379,7 +379,7 @@ def test_11c_abbrev(tool, tmp_path, monkeypatch, capsys):
 
 EXPECTED_DEFAULTS = {
     "refine": {"cameras": None, "overwrite": False, "seed_base": rex.SEED_BASE_DEFAULT,
-               "tmp_dir": None},
+               "tmp_dir": None, "init_pose_from_toml": False},
     "adjust": {"init_toml": None, "init_cameras": None, "cameras": None, "overwrite": False,
                "seed": aem.SEED_DEFAULT, "tmp_dir": None, "fresh_match": False},
     "loop": {"tmp_dir": None},
@@ -415,7 +415,8 @@ def test_13a_refine_main(monkeypatch, tmp_path, capsys):
         rec["p2"] = str(path)
         return {}
 
-    def process_camera(cam_name, cam_toml, validated, gaussians, tmp_dir, seed_base_cam, report_lines):
+    def process_camera(cam_name, cam_toml, validated, gaussians, tmp_dir, seed_base_cam, report_lines,
+                       init_pose_from_toml=False):
         proc_calls.append((cam_name, seed_base_cam, Path(tmp_dir)))
         raise rex.MatcherEnvError("stop")
 
@@ -607,7 +608,8 @@ def test_16_subprocess_command_unchanged(monkeypatch, tmp_path):
                 "--images-dir", str(tmp_path), "--points-3d", "a.csv", "--points-2d", "b.csv",
                 "--out-toml", str(out_dir / "camA_final.toml"),
                 "--out-report", str(out_dir / "camA_refine_report.txt"),
-                "--cameras", "camA", "--tmp-dir", str(work_tmp / "refine"), "--overwrite"]
+                "--cameras", "camA", "--tmp-dir", str(work_tmp / "refine"), "--overwrite",
+                "--init-pose-from-toml"]
     assert cmd == expected
     assert "--config" not in cmd
     assert "cwd" not in kwargs

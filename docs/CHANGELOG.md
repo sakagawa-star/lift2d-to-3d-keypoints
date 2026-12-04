@@ -4,6 +4,13 @@
 
 ### 2026-12-04
 
+- **feat-047**: 最終精緻化をループ結果の姿勢から始める
+  - 背景: `refine_extrinsics.py` は入力 TOML から K と歪み係数だけを使い、姿勢を捨てて手動点 PnP から精緻化を始め直していた。前提条件（開始点と最終解の差 ≤ 50 cm / 10°）もその姿勢と比べていたため、morita のシーン（3D 基準点 CSV が PLY から約 1.4 m ずれていた）では、ループが収束し 3 チェーンが同じ姿勢に合意しても「前提条件 143.65cm 違反」で終了コード 4 になった。feat-041 の要求 FR-006 が開始点を決めていなかったため feat として扱った（ユーザー判断）
+  - `refine_extrinsics.py` に `--init-pose-from-toml`（設定キー `init_pose_from_toml`）を追加。指定時は手動点 PnP を行わず入力 TOML の姿勢から始め、前提条件もこの姿勢と比べる。手動点は精度が低い前提で扱い（ユーザー判断）、二峰の仲裁は自動マッチ点（各クラスタのサンプルの RMSE の中央値。峰間差の下限なし）で行う。最終解の手動点再投影中央値が 8.0 px を超えると「手動点警告:」をレポートに出す（受理・不受理には使わない）。姿勢が要素数 3 でない・nan/inf を含むカメラは当該カメラだけ失敗。指定しなければ従来どおり
+  - `estimate_intrinsics_loop.py` は `--init-pose-from-toml` を付けて呼び、手動点警告をループのレポートと画面に写す
+  - 文書: README の `refine_extrinsics.py` と `estimate_intrinsics_loop.py ほか` の節、feat-026 requirements.md（FR-002・FR-005・FR-006）と feat-041 requirements.md（FR-006）に注記、CLAUDE.md のディレクトリ構成
+  - テスト: `tests/test_feat047_refine_init_pose.py` 新規 17 件、`tests/test_feat041_intrinsics_loop.py`・`tests/test_feat042_config_yaml.py` を追従、全体 849 passed / 1 skipped（`tests/results/feat-047_test_result.txt`）。実データで morita（受理、評価合格 median 0.401px、手動点警告 159.3px）と 10F（受理、警告なし、評価合格 median 0.688px）を確認（`docs/issues/feat-047-refine-start-from-loop-pose/verification.md`）。Codex レビュー codex-01〜06（実装中に既存テストの差し替え用関数・既定値の一覧の設計漏れが判明し、設計を直して再レビュー）。実装は Sonnet サブエージェント委任。手動テスト合格（2026-12-04、morita で終了コード 0、前提条件 0.01cm/0.001° で満足）
+
 - **bug-008**: スマートフォン静止画の前処理で、4:3 以外の縦横比（16:9）の原本の初期焦点距離を誤る不具合の修正
   - 原因: `prepare_phone_photo.py` の初期焦点距離が、35mm 換算焦点距離を原本自身の対角を基準に画素へ換算していた。35mm 換算値はセンサー全体（4:3）の対角が基準（Galaxy S25 は 4:3・16:9 とも同じ値 23 を記録）のため、16:9 の原本では焦点距離が小さく出て、手動点 PnP が失敗していた
   - 修正: `initial_focal_px` の基準を 4:3 の画面の対角（幅 `max(W, H×4/3)` の 5/4）に変更。4:3 の原本の結果は変わらない。対象は手元に原本のある 4:3・16:9（フル・1:1 は対象外。ユーザー指示）

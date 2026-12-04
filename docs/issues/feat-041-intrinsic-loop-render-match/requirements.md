@@ -121,6 +121,8 @@
   3. `refine_extrinsics.py` が当該カメラを受理しなかった場合は、終了コード 4 で終了する
   4. `refine_extrinsics.py` を呼ぶ前に、収束後の K・歪みで `refine_extrinsics.py` の逆歪み変換（既定の `cv2.undistortPoints`）の誤差を画像全体の格子点で計算し、0.1px を超える場合は呼ばずに終了コード 3 で終了する
 
+> **注記（feat-047、2026-12-04）**: 本節は精緻化の開始点を決めておらず、`refine_extrinsics.py` はループ結果 TOML の姿勢を使わずに手動点 PnP から始め直していた（手動の基準点がずれていると前提条件違反で終了コード 4 になった）。feat-047 で `refine_extrinsics.py` を `--init-pose-from-toml` 付きで呼ぶように変更し、ループの結果の姿勢から精緻化を始める。最終解と手動点が食い違う（手動点再投影中央値 > 8.0 px）と、「手動点警告:」の行をループのレポートと画面に写す（受理・不受理には使わない）。詳細は `docs/issues/feat-047-refine-start-from-loop-pose/` を参照
+
 ### FR-007 実行レポート
 
 - **概要**: 反復ごとの経過と最終結果をテキストのレポートに書く

@@ -726,6 +726,7 @@ def test_28_relative_paths_from_other_cwd(monkeypatch, tmp_path):
     cmd, kwargs = recorded[0]
     # 1. cwd を渡していない
     assert "cwd" not in kwargs
+    assert cmd[-1] == "--init-pose-from-toml"
     # 2. --toml はカレントディレクトリ基準で work/out/camA_loop.toml を指す
     toml_path = Path(cmd[cmd.index("--toml") + 1])
     assert toml_path.exists()

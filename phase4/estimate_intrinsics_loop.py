@@ -44,6 +44,7 @@ from refine_extrinsics import (
     GATE_VAR_REL,
     GATE_VAR_WINDOW,
     GATE_Z_RANGE,
+    MANUAL_WARN_PREFIX,
     MATCHER_LAB_DIR,
     NEAR_PLANE,
     ROOT,
@@ -519,7 +520,8 @@ def _run(args, out: dict, tmp_dir: Path, rep: list[str]) -> int:
            "--images-dir", args.images_dir, "--points-3d", args.points_3d,
            "--points-2d", args.points_2d, "--out-toml", str(out["final_toml"]),
            "--out-report", str(out["refine_report"]), "--cameras", camera,
-           "--tmp-dir", str(tmp_dir / "refine"), "--overwrite"]
+           "--tmp-dir", str(tmp_dir / "refine"), "--overwrite",
+           "--init-pose-from-toml"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     t_refine = time.time() - t0
     rep.append(f"refine_extrinsics.py 所要時間: {t_refine:.1f}s")
@@ -532,6 +534,10 @@ def _run(args, out: dict, tmp_dir: Path, rep: list[str]) -> int:
         rep.append("終了状態: 精緻化不受理")
         print("エラー: refine_extrinsics.py が不受理", file=sys.stderr)
         return 4
+    for line in report_text.splitlines():
+        if line.startswith(MANUAL_WARN_PREFIX):
+            rep.append(line)
+            print(f"警告: {line}")
 
     # 評価
     print("重ね合わせ評価中...")

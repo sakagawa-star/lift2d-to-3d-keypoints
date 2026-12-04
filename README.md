@@ -431,7 +431,7 @@ TORCH_CUDA_ARCH_LIST="9.0+PTX" uv run --project phase4 python phase4/refine_extr
   --toml <入力TOML(Calib_scene形式)> --ply <3DGS PLY> --images-dir <実写画像ディレクトリ> \
   --points-3d <3D基準点CSV> --points-2d <2D点CSV> \
   --out-toml <出力TOML> --out-report <診断レポートtxt> \
-  [--cameras cam1 cam2 ...] [--overwrite] [--seed-base 5000] [--tmp-dir <中間ファイル置き場>] [--config <設定YAML>]
+  [--cameras cam1 cam2 ...] [--overwrite] [--init-pose-from-toml] [--seed-base 5000] [--tmp-dir <中間ファイル置き場>] [--config <設定YAML>]
 
 # 設定YAMLで実行（feat-042。CLI 指定が YAML を上書き）
 TORCH_CUDA_ARCH_LIST="9.0+PTX" uv run --project phase4 python phase4/refine_extrinsics.py --config <設定YAML> [--seed-base 6000 ...]
@@ -440,9 +440,10 @@ TORCH_CUDA_ARCH_LIST="9.0+PTX" uv run --project phase4 python phase4/refine_extr
 - 実写画像は `{images-dir}/{カメラ名}.png`（1920x1080 のみ対応）。対象カメラ省略時は 2D点 CSV に行がある全カメラを逐次処理
 - 出力 TOML は入力の全カメラを保持し、受理カメラのみ rotation/translation を置換（入力ファイルは変更しない。既存出力の上書きは `--overwrite` 必須）
 - 受理判定はサンプリング型（3チェーン×20サンプルの合意 f_c≥0.7。二峰時は手動点再投影で仲裁）。結果・失敗段・診断値はレポート参照
+- `--init-pose-from-toml`（feat-047。設定キー `init_pose_from_toml`）: 手動点 PnP を行わず、入力 TOML の姿勢（rotation / translation）から精緻化を始める。前提条件（開始点と最終解の差 ≤ 50 cm / 10°）もこの姿勢と比べる。手動点は精度が低い前提で扱い、二峰の仲裁は自動マッチ点（各クラスタのサンプルの RMSE の中央値）で行う。最終解の手動点再投影中央値が 8.0 px を超えると、レポートに「手動点警告:」の行を出す（受理・不受理には使わない）。姿勢が要素数 3 でない、または nan・inf を含むカメラはそのカメラだけ失敗。指定しなければ従来どおり（手動点 PnP から開始）
 - 事前準備: `uv sync --project matcher_lab` と LoFTR 重みのローカル配置（初回のみ `matcher_lab/loftr_smoke.py` の実行で自動取得）。実行時はオフラインで動作
 - 処理時間の目安: 1カメラ 3〜6分（RTX 5060 Ti 実測）
-- 設定YAML（`--config`。feat-042）: フラット `key: value` 形式（UTF-8。キーはオプション名の `--` を除き `-` を `_` にしたもの。未知のキー・型の誤りは終了コード 2）。優先順位は CLI > 設定YAML > 既定値で、必須項目は CLI か設定YAMLのどちらかにあればよい。相対パスは実行したカレントディレクトリが基準。`--config` は省略せずに書く（`--conf` などは終了コード 2。`--config` の追加により `--c` も曖昧になり使えない。`--ca` 以上は使える）。設定キーは `toml` `ply` `images_dir` `points_3d` `points_2d` `out_toml` `out_report`（以上必須）、`cameras`（スペース区切り）、`overwrite`（小文字 `true` / `false`。CLI からは true 方向にだけ上書き可）、`seed_base`、`tmp_dir`
+- 設定YAML（`--config`。feat-042）: フラット `key: value` 形式（UTF-8。キーはオプション名の `--` を除き `-` を `_` にしたもの。未知のキー・型の誤りは終了コード 2）。優先順位は CLI > 設定YAML > 既定値で、必須項目は CLI か設定YAMLのどちらかにあればよい。相対パスは実行したカレントディレクトリが基準。`--config` は省略せずに書く（`--conf` などは終了コード 2。`--config` の追加により `--c` も曖昧になり使えない。`--ca` 以上は使える）。設定キーは `toml` `ply` `images_dir` `points_3d` `points_2d` `out_toml` `out_report`（以上必須）、`cameras`（スペース区切り）、`overwrite`・`init_pose_from_toml`（小文字 `true` / `false`。CLI からは true 方向にだけ上書き可）、`seed_base`、`tmp_dir`
 
 設定YAMLの例:
 
@@ -577,6 +578,7 @@ TORCH_CUDA_ARCH_LIST="9.0+PTX" uv run --project phase4 python phase4/evaluate_ov
 - 前処理の終了コード: 0=成功、1=入力エラー（写真情報ファイルの誤り、写真情報ファイルが前処理の出力と同じファイルを指す場合を含む）・Exif 検査不合格・出力済み（`--overwrite` で上書き可）、2=引数エラー
 - `estimate_intrinsics_loop.py` の出力（`--out-dir` 配下）: `{カメラ名}_loop.toml`（ループ結果）、`{カメラ名}_final.toml`（最終結果）、`{カメラ名}_loop_report.txt`、`{カメラ名}_refine_report.txt`、評価の 4 ファイル（`{カメラ名}_eval.txt`、`_eval_blend.png`、`_eval_checker.png`、`_eval_flowmag.png`）
 - 収束判定: 反復 i ≥ 1 で内部パラメータの変化量 Δ_intr < 2.0px（上限 8 反復）。未収束の場合も最後の反復の値で `{カメラ名}_loop.toml` を書いて終了コード 3
+- 最終精緻化（feat-047）: `refine_extrinsics.py` に `--init-pose-from-toml` を付けて呼び、ループの結果の姿勢から精緻化を始める（前提条件の比較相手も同じ姿勢）。手動の基準点がずれていても、それだけでは不受理にならない。最終解と手動点が食い違う（手動点再投影中央値 > 8.0 px）と「手動点警告:」の行を画面とループのレポートに出す（受理・不受理には使わない）。警告が出たら 3D 基準点 CSV・2D 点 CSV を確認する
 - 推定の終了コード: 0=成功（評価まで実行。評価の合否は問わない）、1=入力エラー・環境異常・出力済み、2=引数エラー、3=ループ失敗・未収束・範囲外、4=最終精緻化で不受理
 - 推定に `--overwrite` は無い。`--out-dir` と、指定した場合の `--tmp-dir` は**存在しない新しいパス**を指定する（処理開始前に新しく作る。既に存在すれば空でも終了コード 1）。再実行は新しいパスを指定するか、前回のディレクトリを手で削除する。前処理の出力と写真情報ファイル（`--photo-info`）を `--out-dir`・`--tmp-dir` の配下に置かない（書き出し・前処理がディレクトリを作るため推定が終了コード 1 になる）。同じ出力先での同時実行はしない（bug-006 で、途中で書く一時ファイル・中間ファイルが入力を上書きしないよう修正）
 - 評価の合否: 集計対象画素の割合 ≥ 0.10 かつ写真→レンダのずれ（DIS）の中央値 ≤ 1.0px で「合格」。p95 は記録のみ（3DGS の局所的な再現誤差に左右されるため）。`_eval.txt` には丸めない値 `valid_ratio_raw`・`median_raw` も出る

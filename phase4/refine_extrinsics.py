@@ -109,6 +109,8 @@ WARN_RMSE_PX = 2.0
 WARN_VOL_RATIO = 0.09
 WARN_DEPTH_RANGE_M = 1.4
 WARN_AREA_RATIO = 0.22
+WARN_MANUAL_REPROJ_PX = 8.0   # 手動点警告のしきい値[px]（feat-047。PNP_MANUAL_REPROJ_PX と同じ値。暫定・合否に使わない）
+MANUAL_WARN_PREFIX = "手動点警告:"  # 手動点警告の行の先頭（estimate_intrinsics_loop.py が検出に使う。feat-047）
 
 ORIG_W, ORIG_H = 1920, 1080
 
@@ -676,7 +678,8 @@ def cluster_analysis(samples: list):
     return cluster, f_c, f2, (rvec_final.flatten(), tvec_final.flatten()), rms_pos, rms_ang
 
 
-def decide_acceptance(chain_results: list, p3, p2, K, D) -> dict:
+def decide_acceptance(chain_results: list, p3, p2, K, D,
+                      arbitrate_by_matches: bool = False) -> dict:
     """pooled合意判定+仲裁（design §4.5。受理条件は§3.1「受理」行のとおり）。
 
     戻り値: {"est_ok", "accepted", "mode", ["rvec","tvec","f_c","f2","rms_pos","rms_ang"]}
@@ -698,23 +701,41 @@ def decide_acceptance(chain_results: list, p3, p2, K, D) -> dict:
         accepted = True
         mode = f"単峰高合意(f_c={f_c:.3f}≥{F_C_MIN}, 第2={f2:.3f}<{F2_BIMODAL})"
     elif f2 >= F2_BIMODAL:
-        rest = [all_samples[i] for i in range(n_pool) if i not in set(cluster.tolist())]
+        rest_idx = [i for i in range(n_pool) if i not in set(cluster.tolist())]
+        rest = [all_samples[i] for i in rest_idx]
         c2, _, _, (rvec_g, tvec_g), _, _ = cluster_analysis(rest)
         f12 = f_c + len(c2) / n_pool
-        med_f = median_reproj_px(p3, p2, rvec_f, tvec_f, K, D)
-        med_g = median_reproj_px(p3, p2, rvec_g, tvec_g, K, D)
-        diff = abs(med_f - med_g)
-        if f12 >= F12_MIN and diff >= TH_ARBITRATE_PX:
-            accepted = True
-            if med_g < med_f:
-                rvec_sol, tvec_sol = rvec_g, tvec_g
-                mode = f"仲裁成立の二峰(第2峰採用, 差={diff:.3f}px)"
+        if arbitrate_by_matches:
+            rmse_all = [d["rmse"] for r in chain_results for d in r["diags"][1:]]
+            rmse_f = float(np.median([rmse_all[i] for i in cluster]))
+            rmse_g = float(np.median([rmse_all[rest_idx[i]] for i in c2]))
+            if f12 >= F12_MIN:
+                accepted = True
+                if rmse_g < rmse_f:
+                    rvec_sol, tvec_sol = rvec_g, tvec_g
+                    mode = (f"仲裁成立の二峰(第2峰採用, マッチRMSE中央値 "
+                            f"第1={rmse_f:.3f}px 第2={rmse_g:.3f}px)")
+                else:
+                    mode = (f"仲裁成立の二峰(第1峰採用, マッチRMSE中央値 "
+                            f"第1={rmse_f:.3f}px 第2={rmse_g:.3f}px)")
             else:
-                mode = f"仲裁成立の二峰(第1峰採用, 差={diff:.3f}px)"
-        elif f12 < F12_MIN:
-            mode = f"不受理(二峰だが合計占有率{f12:.3f}<{F12_MIN})"
+                mode = (f"不受理(二峰だが合計占有率{f12:.3f}<{F12_MIN}, マッチRMSE中央値 "
+                        f"第1={rmse_f:.3f}px 第2={rmse_g:.3f}px)")
         else:
-            mode = f"不受理(仲裁不成立: 差{diff:.3f}px<{TH_ARBITRATE_PX})"
+            med_f = median_reproj_px(p3, p2, rvec_f, tvec_f, K, D)
+            med_g = median_reproj_px(p3, p2, rvec_g, tvec_g, K, D)
+            diff = abs(med_f - med_g)
+            if f12 >= F12_MIN and diff >= TH_ARBITRATE_PX:
+                accepted = True
+                if med_g < med_f:
+                    rvec_sol, tvec_sol = rvec_g, tvec_g
+                    mode = f"仲裁成立の二峰(第2峰採用, 差={diff:.3f}px)"
+                else:
+                    mode = f"仲裁成立の二峰(第1峰採用, 差={diff:.3f}px)"
+            elif f12 < F12_MIN:
+                mode = f"不受理(二峰だが合計占有率{f12:.3f}<{F12_MIN})"
+            else:
+                mode = f"不受理(仲裁不成立: 差{diff:.3f}px<{TH_ARBITRATE_PX})"
     else:
         mode = f"不受理(f_c={f_c:.3f}<{F_C_MIN}の非二峰)"
 
@@ -762,33 +783,46 @@ def format_iter_line(diag: dict) -> str:
 # ============================================================
 
 def process_camera(cam_name: str, cam_toml: dict, validated: dict, gaussians,
-                   tmp_dir: Path, seed_base_cam: int, report_lines: list) -> dict:
+                   tmp_dir: Path, seed_base_cam: int, report_lines: list,
+                   init_pose_from_toml: bool = False) -> dict:
     """1カメラの精緻化処理全体。戻り値: {"status": "accepted"|"rejected"|"failed", ...}"""
     p3, p2, names = validated["p3"], validated["p2"], validated["names"]
     query_png = validated["image_path"]
     K, D = cam_toml["K"], cam_toml["D"]
 
-    res_manual = pnp_manual(p3, p2, K, D)
-    if res_manual is None:
-        report_lines.append("手動点PnP: 失敗（solvePnPRansac失敗またはinlier<4）")
-        return {"status": "failed", "stage": "手動点PnP"}
-    rvec0, tvec0, inl = res_manual
-    outlier_names = [names[i] for i in range(len(names)) if i not in inl]
-    report_lines.append(
-        f"手動点PnP: 成功 点数={len(names)} inlier={len(inl)}/{len(names)}"
-        + (f" outlier={outlier_names}" if outlier_names else ""))
+    if init_pose_from_toml:
+        rvec0 = np.asarray(cam_toml["rvec"], dtype=np.float64).reshape(-1)
+        tvec0 = np.asarray(cam_toml["tvec"], dtype=np.float64).reshape(-1)
+        if (rvec0.shape != (3,) or tvec0.shape != (3,)
+                or not np.all(np.isfinite(rvec0)) or not np.all(np.isfinite(tvec0))):
+            report_lines.append(
+                "入力TOMLの姿勢: 不正（rotation / translation が要素数 3 の有限の数値ではありません）")
+            return {"status": "failed", "stage": "入力TOMLの姿勢"}
+        report_lines.append("手動点PnP: 実行しない（--init-pose-from-toml）")
+        start_label = "入力TOMLの姿勢"
+    else:
+        res_manual = pnp_manual(p3, p2, K, D)
+        if res_manual is None:
+            report_lines.append("手動点PnP: 失敗（solvePnPRansac失敗またはinlier<4）")
+            return {"status": "failed", "stage": "手動点PnP"}
+        rvec0, tvec0, inl = res_manual
+        outlier_names = [names[i] for i in range(len(names)) if i not in inl]
+        report_lines.append(
+            f"手動点PnP: 成功 点数={len(names)} inlier={len(inl)}/{len(names)}"
+            + (f" outlier={outlier_names}" if outlier_names else ""))
+        start_label = "手動点PnP解"
 
     chain_results = []
     try:
         for ci, (cname, dpos, dang, seed) in enumerate(CHAINS):
             if dpos is None:
                 rv, tv = rvec0.copy(), tvec0.copy()
-                report_lines.append(f"チェーン{cname}: 初期値=手動点PnP解(無摂動)")
+                report_lines.append(f"チェーン{cname}: 初期値={start_label}(無摂動)")
             else:
                 rng = np.random.default_rng(seed)
                 rv, tv = perturb_pose(rvec0, tvec0, dpos, dang, rng)
                 report_lines.append(
-                    f"チェーン{cname}: 初期値=手動点PnP解+摂動{dpos*100:.0f}cm/{dang}°(seed={seed})")
+                    f"チェーン{cname}: 初期値={start_label}+摂動{dpos*100:.0f}cm/{dang}°(seed={seed})")
             seed_series = seed_base_cam + ci * 25
             print(f"  チェーン{cname} 実行中(seed_series={seed_series})...")
             r = run_chain(gaussians, cam_toml, query_png, rv, tv, seed_series, tmp_dir,
@@ -809,7 +843,8 @@ def process_camera(cam_name: str, cam_toml: dict, validated: dict, gaussians,
         report_lines.append("マッチャーOOM: 当該カメラを失敗として記録")
         return {"status": "failed", "stage": "マッチャーOOM"}
 
-    decision = decide_acceptance(chain_results, p3, p2, K, D)
+    decision = decide_acceptance(chain_results, p3, p2, K, D,
+                                arbitrate_by_matches=init_pose_from_toml)
     if "f_c" in decision:
         report_lines.append(
             f"pooled合意: f_c={decision['f_c']:.3f} 第2クラスタ={decision['f2']:.3f} "
@@ -830,6 +865,12 @@ def process_camera(cam_name: str, cam_toml: dict, validated: dict, gaussians,
     med_init = median_reproj_px(p3, p2, rvec0, tvec0, K, D)
     med_final = median_reproj_px(p3, p2, decision["rvec"], decision["tvec"], K, D)
     report_lines.append(f"手動点再投影中央値: 初期解={med_init:.3f}px 最終解={med_final:.3f}px")
+    if init_pose_from_toml and med_final > WARN_MANUAL_REPROJ_PX:
+        warn = (f"{MANUAL_WARN_PREFIX} 最終解の手動点再投影中央値={med_final:.3f}px > "
+                f"{WARN_MANUAL_REPROJ_PX}px（手動点と最終解が食い違っています。"
+                f"3D基準点CSV・2D点CSVを確認してください）")
+        report_lines.append(warn)
+        print(f"  {warn}")
 
     return {"status": "accepted", "rvec_final": decision["rvec"],
             "tvec_final": decision["tvec"], "mode": decision["mode"]}
@@ -935,6 +976,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-report", default=None, help="診断レポートtxtパス（--config でも指定可）")
     p.add_argument("--cameras", nargs="+", default=None, help="対象カメラ名（省略時は自動選択）")
     p.add_argument("--overwrite", action="store_true", help="出力ファイルの上書きを許可する")
+    p.add_argument("--init-pose-from-toml", action="store_true",
+                   help="入力TOMLの rotation / translation から精緻化を始める"
+                        "（手動点PnPは行わず、前提条件もこの姿勢と比べる。二峰の仲裁は自動マッチ点で行い、手動点は記録と警告にだけ使う。feat-047）")
     p.add_argument("--seed-base", type=int, default=SEED_BASE_DEFAULT,
                    help=f"サンプリング乱数のseed基点（既定{SEED_BASE_DEFAULT}）")
     p.add_argument("--tmp-dir", default=None,
@@ -942,7 +986,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", default=None,
                    help="設定YAML（フラット key: value）。キーはオプション名の -- を除き - を _ にしたもの。"
                         "優先順位は CLI > 設定YAML > 既定値。"
-                        "フラグ（--overwrite）は CLI から true 方向にだけ上書きできる"
+                        "フラグ（--overwrite・--init-pose-from-toml）は CLI から true 方向にだけ上書きできる"
                         "（設定YAMLの true を false に戻すには設定YAMLを編集する）")
     return p
 
@@ -968,7 +1012,7 @@ CONFIG_CONVERTERS: dict[str, Callable[[str], object]] = {
     "toml": _yaml_str, "ply": _yaml_str, "images_dir": _yaml_str,
     "points_3d": _yaml_str, "points_2d": _yaml_str,
     "out_toml": _yaml_str, "out_report": _yaml_str, "cameras": _yaml_names,
-    "overwrite": _yaml_bool, "seed_base": int, "tmp_dir": _yaml_str,
+    "overwrite": _yaml_bool, "init_pose_from_toml": _yaml_bool, "seed_base": int, "tmp_dir": _yaml_str,
 }
 REQUIRED_OPTIONS = [("toml", "--toml"), ("ply", "--ply"), ("images_dir", "--images-dir"),
                     ("points_3d", "--points-3d"), ("points_2d", "--points-2d"),
@@ -1057,6 +1101,8 @@ def main(argv=None) -> int:
         report_lines.append(f"3D基準点CSV: {args.points_3d}")
         report_lines.append(f"2D点CSV: {args.points_2d}")
         report_lines.append(f"seed_base: {args.seed_base}")
+        if args.init_pose_from_toml:
+            report_lines.append("初期姿勢: 入力TOMLの姿勢（--init-pose-from-toml）")
         report_lines.append("")
 
         try:
@@ -1102,7 +1148,8 @@ def main(argv=None) -> int:
 
             seed_base_cam = args.seed_base + mi * 100
             cam_result = process_camera(cam_name, cam_toml, validated, gaussians,
-                                        tmp_dir, seed_base_cam, report_lines)
+                                        tmp_dir, seed_base_cam, report_lines,
+                                        init_pose_from_toml=args.init_pose_from_toml)
             status = cam_result["status"]
             if status == "accepted":
                 results[cam_name] = {"accepted": True,
