@@ -173,7 +173,7 @@ uv run --project phase4 python phase4/prepare_phone_photo.py \
    - `--expect-focal-mm` 指定時、`FocalLength` が None、または差の絶対値が `FOCAL_MM_TOL` を超える
 3. 切り抜き範囲を `compute_crop(W, H)` で求める: `W * 9 % 16 != 0` ならエラー、`Hc = W * 9 // 16`、`H < Hc` ならエラー、`y0 = (H - Hc) // 2`。戻り値 `(y0, Hc)`
 4. 画像を `cv2.imread(path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)` で読み（None ならエラー）、`img[y0:y0+Hc, :]` を `cv2.resize(..., (1920, 1080), interpolation=cv2.INTER_AREA)` で縮小する
-5. 初期焦点距離 `f = f35 * hypot(W, H) / 43.27 * (1920 / W)`（`initial_focal_px`）
+5. 初期焦点距離 `f = f35 * ref_diag / 43.27 * (1920 / W)`（`initial_focal_px`）。`ref_w = max(W, H * 4 / 3)`、`ref_diag = ref_w * 5 / 4`。35mm 換算焦点距離は、原本を切り抜く元になった 4:3 の画面（スマートフォンのセンサー全体）の対角を基準にした値とみなす（Galaxy S25 は 4:3 と 16:9 で同じ 35mm 換算値を記録する）。4:3 の原本では `hypot(W, H)` と同じ値。bug-008 で変更（変更前は `f = f35 * hypot(W, H) / 43.27 * (1920 / W)`）
 6. 2D 点の変換（`convert_point`）。縮小率 `s = 1920 / W`。画素中心規約:
    - `x = (X + 0.5) * s - 0.5`
    - `y = (Y - y0 + 0.5) * s - 0.5`

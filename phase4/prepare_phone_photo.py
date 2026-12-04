@@ -126,8 +126,14 @@ def compute_crop(width: int, height: int) -> tuple[int, int]:
 
 
 def initial_focal_px(f35: float, width: int, height: int, out_w: int = OUT_W) -> float:
-    """初期焦点距離[px]（前処理後画像基準）"""
-    return f35 * math.hypot(width, height) / DIAG_35MM * (out_w / width)
+    """初期焦点距離[px]（前処理後画像基準）。
+
+    35mm 換算焦点距離は、原本を切り抜く元になった 4:3 の画面（スマートフォンのセンサー全体）の
+    対角を基準にした値とみなす（Galaxy S25 は 4:3 と 16:9 で同じ 35mm 換算値を記録する）。
+    4:3 の画面の幅は max(幅, 高さ×4/3)、対角はその 5/4。4:3 の原本では hypot(幅, 高さ) と同じ（bug-008）"""
+    ref_w = max(width, height * 4 / 3)
+    ref_diag = ref_w * 5 / 4
+    return f35 * ref_diag / DIAG_35MM * (out_w / width)
 
 
 def convert_point(x: float, y: float, y0: int, scale: float) -> tuple[float, float]:
